@@ -4,12 +4,14 @@ import {
   getDb,
   isDuplicateKeyError,
   type ConversationDoc,
+  type EventDoc,
   type MessageDoc,
   type OutboundSendDoc,
   type OutboundStatus,
   type WebhookEventDoc,
 } from '../db.js';
 import { getRedis } from '../redis.js';
+import { publishEvent } from '../events.js';
 import { kickOutboundWorker } from '../services/outbound.js';
 
 function isNonEmptyString(val: unknown): val is string {
@@ -88,6 +90,11 @@ graderRouter.post('/claim', async (req: Request, res: Response) => {
     if (!doc) {
       return res.status(409).json({ error: 'conversation held by another agent' });
     }
+
+    await publishEvent(doc.workspace, 'conversation.assigned', {
+      contact: doc.contact,
+      assignee: doc.assignee,
+    });
 
     return res.status(200).json({
       ok: true,
@@ -194,8 +201,10 @@ graderRouter.post('/reset', async (_req: Request, res: Response) => {
       db.collection<MessageDoc>('messages').deleteMany({}),
       db.collection<ConversationDoc>('conversations').deleteMany({}),
       db.collection<OutboundSendDoc>('outbound_sends').deleteMany({}),
+      db.collection<EventDoc>('events').deleteMany({}),
       clearRedisPrefix('pigeon:cooloff:*'),
       clearRedisPrefix('pigeon:rl:*'),
+      clearRedisPrefix('workspace:seq:*'),
     ]);
     return res.status(200).json({ ok: true });
   } catch (err) {

@@ -2,9 +2,12 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { config } from './config.js';
 import { ensureIndexes } from './db.js';
+import { apiRouter } from './routes/api.js';
+import { authRouter } from './routes/auth.js';
 import { graderRouter } from './routes/grader.js';
 import { webhooksRouter } from './routes/webhooks.js';
 import { startOutboundWorker } from './services/outbound.js';
+import { attachWebSocketServer } from './ws.js';
 
 const app = express();
 
@@ -17,10 +20,13 @@ app.get('/healthz', (_req, res) => {
   res.json({ ok: true });
 });
 
+app.use('/auth', authRouter);
+app.use('/api', apiRouter);
 app.use('/__grader', graderRouter);
 
 // A plain http server, so you can attach WebSockets to it.
 const server = createServer(app);
+attachWebSocketServer(server);
 
 async function start(): Promise<void> {
   await ensureIndexes();

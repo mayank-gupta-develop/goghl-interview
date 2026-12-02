@@ -3,8 +3,8 @@ import { config } from '../config.js';
 import { getDb, type OutboundSendDoc } from '../db.js';
 import { getRedis } from '../redis.js';
 
-const LOCK_DURATION_MS = 25_000;
-const FETCH_TIMEOUT_MS = 20_000;
+const LOCK_DURATION_MS = 10_000;
+const FETCH_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 200;
 const WORKER_CONCURRENCY = 6;
 const RATE_LIMIT_PER_SEC = 4;
@@ -130,11 +130,16 @@ async function processJob(job: WithId<OutboundSendDoc>): Promise<void> {
       }),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-  } catch {
-    // Network error or timeout (>20s): retry with exponential backoff using same Idempotency-Key
-    const backoffMs =
-      Math.min(8000, 500 * Math.pow(2, Math.min(job.attempts, 4))) +
-      Math.floor(Math.random() * 300);
+  } catch (err) {
+    const isTimeout =
+      err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    if (isTimeout) {
+      // Pigeon can take 12s even on success: leave queued, clear lock, retry immediately with same Idempotency-Key
+      await rescheduleJob(job._id, 200, false);
+      return;
+    }
+    const nextAttempts = job.attempts + 1;
+    const backoffMs = Math.min(Math.pow(2, nextAttempts), 30) * 1000;
     await rescheduleJob(job._id, backoffMs, true);
     return;
   }
@@ -179,9 +184,8 @@ async function processJob(job: WithId<OutboundSendDoc>): Promise<void> {
 
   if (res.status >= 500) {
     await getRedis().set(cooloffKey(job.workspace), '1', 'PX', 800, 'NX');
-    const backoffMs =
-      Math.min(8000, 500 * Math.pow(2, Math.min(job.attempts, 4))) +
-      Math.floor(Math.random() * 300);
+    const nextAttempts = job.attempts + 1;
+    const backoffMs = Math.min(Math.pow(2, nextAttempts), 30) * 1000;
     await rescheduleJob(job._id, backoffMs, true);
     return;
   }
@@ -196,10 +200,12 @@ async function processJob(job: WithId<OutboundSendDoc>): Promise<void> {
 
 async function runSlot(): Promise<void> {
   activeSlots++;
+  let processedAny = false;
   try {
     while (workerRunning) {
       const job = await claimNextJob();
       if (!job) break;
+      processedAny = true;
       try {
         await processJob(job);
       } catch (err) {
@@ -211,6 +217,9 @@ async function runSlot(): Promise<void> {
     console.error('outbound worker slot error', err);
   } finally {
     activeSlots--;
+    if (processedAny && workerRunning) {
+      setImmediate(() => kickOutboundWorker());
+    }
   }
 }
 

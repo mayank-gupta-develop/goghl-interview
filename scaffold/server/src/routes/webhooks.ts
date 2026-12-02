@@ -11,6 +11,7 @@ import {
   type OutboundStatus,
   type WebhookEventDoc,
 } from '../db.js';
+import { publishEvent } from '../events.js';
 
 const MAX_SIGNATURE_AGE_SECONDS = 300;
 
@@ -226,7 +227,7 @@ async function applyOutboundStatus(
   workspace: string,
   data: Record<string, unknown>,
   now: Date,
-): Promise<'processed' | 'ignored'> {
+): Promise<{ status: 'processed' | 'ignored'; transitionedContact?: string }> {
   const outbound = db.collection<OutboundSendDoc>('outbound_sends');
   const clientRef = data.client_ref as string;
   const nextStatus = data.status as 'sent' | 'delivered' | 'failed';
@@ -245,15 +246,16 @@ async function applyOutboundStatus(
   const updated = await outbound.findOneAndUpdate(
     { workspace, client_ref: clientRef, status: { $in: allowedPrev } },
     { $set: setFields },
+    { returnDocument: 'after' },
   );
 
   if (updated) {
-    return 'processed';
+    return { status: 'processed', transitionedContact: updated.contact };
   }
 
   const existing = await outbound.findOne({ workspace, client_ref: clientRef });
   if (!existing) {
-    return 'ignored';
+    return { status: 'ignored' };
   }
 
   if (providerMessageId && !existing.provider_message_id) {
@@ -262,7 +264,7 @@ async function applyOutboundStatus(
       { $set: { provider_message_id: providerMessageId } },
     );
   }
-  return 'processed';
+  return { status: 'processed' };
 }
 
 export const webhooksRouter = Router();
@@ -328,33 +330,62 @@ webhooksRouter.post(
 
       // 5. Process event & persist domain records before responding 200
       let finalStatus: 'processed' | 'ignored';
+      let eventToPublish:
+        | { workspace: string; type: string; payload: Record<string, unknown> }
+        | undefined;
+
       if (!parsed.workspace || !isKnownWorkspace(parsed.workspace)) {
         finalStatus = 'ignored';
       } else if (parsed.type === 'message.inbound') {
+        const data = parsed.payload.data as Record<string, unknown>;
         await upsertInboundMessage(
           db,
           parsed.id,
           parsed.workspace,
           parsed.occurredAt as Date,
-          parsed.payload.data as Record<string, unknown>,
+          data,
           now,
         );
         finalStatus = 'processed';
+        eventToPublish = {
+          workspace: parsed.workspace,
+          type: 'message.inbound',
+          payload: {
+            contact: data.from as string,
+            message_id: data.message_id as string,
+          },
+        };
       } else if (parsed.type === 'message.status') {
-        finalStatus = await applyOutboundStatus(
-          db,
-          parsed.workspace,
-          parsed.payload.data as Record<string, unknown>,
-          now,
-        );
+        const data = parsed.payload.data as Record<string, unknown>;
+        const outcome = await applyOutboundStatus(db, parsed.workspace, data, now);
+        finalStatus = outcome.status;
+        if (outcome.status === 'processed' && outcome.transitionedContact) {
+          eventToPublish = {
+            workspace: parsed.workspace,
+            type: 'message.status',
+            payload: {
+              contact: outcome.transitionedContact,
+              client_ref: data.client_ref as string,
+              status: data.status as string,
+            },
+          };
+        }
       } else {
         finalStatus = 'ignored';
       }
 
-      await webhookEvents.updateOne(
-        { event_id: parsed.id },
+      const finalized = await webhookEvents.findOneAndUpdate(
+        { event_id: parsed.id, status: 'received' },
         { $set: { status: finalStatus, processed_at: new Date() } },
       );
+
+      if (finalized && eventToPublish) {
+        await publishEvent(
+          eventToPublish.workspace,
+          eventToPublish.type,
+          eventToPublish.payload,
+        );
+      }
 
       return res.status(200).json({ ok: true });
     } catch {

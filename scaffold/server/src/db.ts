@@ -52,6 +52,14 @@ export interface OutboundSendDoc {
   updated_at: Date;
 }
 
+export interface EventDoc {
+  workspace: string;
+  seq: number;
+  type: string;
+  payload: Record<string, unknown>;
+  ts: Date;
+}
+
 let client: MongoClient | undefined;
 let indexesPromise: Promise<void> | undefined;
 
@@ -101,6 +109,10 @@ export async function ensureIndexes(): Promise<void> {
           next_attempt_at: 1,
           locked_until: 1,
         }),
+        db.collection<EventDoc>('events').createIndex(
+          { workspace: 1, seq: 1 },
+          { unique: true },
+        ),
       ]);
     })().catch((err) => {
       indexesPromise = undefined;
