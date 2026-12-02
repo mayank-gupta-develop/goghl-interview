@@ -1,13 +1,13 @@
 {
   "profile": "full",
-  "startedAt": "2026-12-02T13:32:56.696Z",
+  "startedAt": "2026-12-02T14:15:00.771Z",
   "checks": [
     {
       "level": 1,
       "id": "inbound_complete",
       "max": 4,
       "got": 4,
-      "detail": "169 of 169 genuine messages stored"
+      "detail": "172 of 172 genuine messages stored"
     },
     {
       "level": 1,
@@ -91,7 +91,7 @@
       "id": "crash_inbound_complete",
       "max": 3,
       "got": 3,
-      "detail": "killed at 12 s, down 4 s: 182 of 182 genuine messages stored"
+      "detail": "killed at 9 s, down 4 s: 176 of 176 genuine messages stored"
     },
     {
       "level": 2,
@@ -133,7 +133,7 @@
       "id": "multi_inbound_complete",
       "max": 2,
       "got": 2,
-      "detail": "174 of 174 genuine messages stored"
+      "detail": "179 of 179 genuine messages stored"
     },
     {
       "level": 3,
@@ -247,5 +247,5 @@
       "max": 15
     }
   },
-  "finishedAt": "2026-12-02T13:36:55.569Z"
+  "finishedAt": "2026-12-02T14:18:49.284Z"
 }
