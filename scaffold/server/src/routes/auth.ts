@@ -3,6 +3,7 @@ import { type Request, type Response, Router } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { config } from '../config.js';
 import {
+  parseCookies,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
   type WorkspaceMembership,
@@ -76,6 +77,14 @@ authRouter.get('/callback', async (req: Request, res: Response) => {
   try {
     const rawState = await getRedis().getdel(`oidc:state:${state}`);
     if (!rawState) {
+      if (req.headers.accept?.includes('text/html')) {
+        return res
+          .status(400)
+          .type('html')
+          .send(
+            '<!doctype html><meta charset="utf-8"><body style="font:16px system-ui;max-width:480px;margin:80px auto"><h2>Sign-in link expired or already used</h2><p>Going Back in the browser reuses a one-time login state.</p><p><a href="/auth/login">Start a fresh sign-in</a></p></body>',
+          );
+      }
       return res.status(400).json({ error: 'invalid or expired state' });
     }
 
@@ -166,5 +175,20 @@ authRouter.get('/callback', async (req: Request, res: Response) => {
   } catch (err) {
     console.error('callback error', err);
     return res.status(500).json({ error: 'callback failed' });
+  }
+});
+
+authRouter.post('/logout', async (req: Request, res: Response) => {
+  try {
+    const cookies = parseCookies(req.headers.cookie);
+    const sessionId = cookies[SESSION_COOKIE_NAME];
+    if (sessionId) {
+      await getRedis().del(`session:${sessionId}`);
+    }
+    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error('logout error', err);
+    return res.status(500).json({ error: 'logout failed' });
   }
 });
