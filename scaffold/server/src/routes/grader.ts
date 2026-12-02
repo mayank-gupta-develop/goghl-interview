@@ -4,8 +4,12 @@ import {
   getDb,
   isDuplicateKeyError,
   type ConversationDoc,
+  type MessageDoc,
   type OutboundSendDoc,
+  type OutboundStatus,
+  type WebhookEventDoc,
 } from '../db.js';
+import { getRedis } from '../redis.js';
 import { kickOutboundWorker } from '../services/outbound.js';
 
 function isNonEmptyString(val: unknown): val is string {
@@ -166,6 +170,103 @@ graderRouter.post('/reply', async (req: Request, res: Response) => {
     return res.status(202).json({ ok: true, client_ref, status: 'queued' });
   } catch (err) {
     console.error('reply error', err);
+    return res.status(500).json({ error: 'internal error' });
+  }
+});
+
+async function clearRedisPrefix(pattern: string): Promise<void> {
+  const redis = getRedis();
+  let cursor = '0';
+  do {
+    const [nextCursor, keys] = await redis.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+    cursor = nextCursor;
+    if (keys.length > 0) {
+      await redis.del(...keys);
+    }
+  } while (cursor !== '0');
+}
+
+graderRouter.post('/reset', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    await Promise.all([
+      db.collection<WebhookEventDoc>('webhook_events').deleteMany({}),
+      db.collection<MessageDoc>('messages').deleteMany({}),
+      db.collection<ConversationDoc>('conversations').deleteMany({}),
+      db.collection<OutboundSendDoc>('outbound_sends').deleteMany({}),
+      clearRedisPrefix('pigeon:cooloff:*'),
+      clearRedisPrefix('pigeon:rl:*'),
+    ]);
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error('reset error', err);
+    return res.status(500).json({ error: 'internal error' });
+  }
+});
+
+interface SnapshotWorkspace {
+  contacts: Record<string, { inbound: string[]; assignee: string | null }>;
+  outbound: Record<string, OutboundStatus>;
+}
+
+graderRouter.get('/snapshot', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const [conversations, inboundMessages, outboundSends] = await Promise.all([
+      db
+        .collection<ConversationDoc>('conversations')
+        .find({}, { projection: { _id: 0, workspace: 1, contact: 1, assignee: 1 } })
+        .toArray(),
+      db
+        .collection<MessageDoc>('messages')
+        .find(
+          { direction: 'inbound' },
+          { projection: { _id: 0, workspace: 1, contact: 1, message_id: 1 } },
+        )
+        .sort({ workspace: 1, contact: 1, occurred_at: 1, message_id: 1 })
+        .toArray(),
+      db
+        .collection<OutboundSendDoc>('outbound_sends')
+        .find({}, { projection: { _id: 0, workspace: 1, client_ref: 1, status: 1 } })
+        .toArray(),
+    ]);
+
+    const workspaces: Record<string, SnapshotWorkspace> = {};
+    const ensureWorkspace = (ws: string): SnapshotWorkspace => {
+      let entry = workspaces[ws];
+      if (!entry) {
+        entry = { contacts: {}, outbound: {} };
+        workspaces[ws] = entry;
+      }
+      return entry;
+    };
+
+    for (const conv of conversations) {
+      const ws = ensureWorkspace(conv.workspace);
+      ws.contacts[conv.contact] = {
+        inbound: [],
+        assignee: conv.assignee ?? null,
+      };
+    }
+
+    for (const msg of inboundMessages) {
+      const ws = ensureWorkspace(msg.workspace);
+      let contactEntry = ws.contacts[msg.contact];
+      if (!contactEntry) {
+        contactEntry = { inbound: [], assignee: null };
+        ws.contacts[msg.contact] = contactEntry;
+      }
+      contactEntry.inbound.push(msg.message_id);
+    }
+
+    for (const out of outboundSends) {
+      const ws = ensureWorkspace(out.workspace);
+      ws.outbound[out.client_ref] = out.status;
+    }
+
+    return res.status(200).json({ workspaces });
+  } catch (err) {
+    console.error('snapshot error', err);
     return res.status(500).json({ error: 'internal error' });
   }
 });
