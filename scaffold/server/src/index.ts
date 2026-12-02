@@ -2,7 +2,9 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { config } from './config.js';
 import { ensureIndexes } from './db.js';
+import { graderRouter } from './routes/grader.js';
 import { webhooksRouter } from './routes/webhooks.js';
+import { startOutboundWorker } from './services/outbound.js';
 
 const app = express();
 
@@ -15,6 +17,8 @@ app.get('/healthz', (_req, res) => {
   res.json({ ok: true });
 });
 
+app.use('/__grader', graderRouter);
+
 // A plain http server, so you can attach WebSockets to it.
 const server = createServer(app);
 
@@ -22,6 +26,7 @@ async function start(): Promise<void> {
   await ensureIndexes();
   server.listen(config.port, () => {
     console.log(`server on http://localhost:${config.port}`);
+    startOutboundWorker();
   });
 }
 

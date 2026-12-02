@@ -43,6 +43,7 @@ export interface OutboundSendDoc {
   text: string;
   client_ref: string;
   status: OutboundStatus;
+  accepted_at: Date | null;
   provider_message_id?: string;
   attempts: number;
   next_attempt_at: Date;
@@ -94,6 +95,12 @@ export async function ensureIndexes(): Promise<void> {
           { workspace: 1, client_ref: 1 },
           { unique: true },
         ),
+        db.collection<OutboundSendDoc>('outbound_sends').createIndex({
+          status: 1,
+          accepted_at: 1,
+          next_attempt_at: 1,
+          locked_until: 1,
+        }),
       ]);
     })().catch((err) => {
       indexesPromise = undefined;
